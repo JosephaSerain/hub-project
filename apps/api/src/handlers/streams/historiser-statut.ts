@@ -4,6 +4,10 @@ import { PutCommand } from '@aws-sdk/lib-dynamodb';
 import { unmarshall } from '@aws-sdk/util-dynamodb';
 import { db, TABLE_NAME } from '../../lib/db';
 import { cles } from '../../lib/keys';
+import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
+
+const eventBridge = new EventBridgeClient({});
+const EVENT_BUS_NAME = process.env.EVENT_BUS_NAME!;
 
 const DUREE_DE_VIE_SECONDES = 90 * 24 * 60 * 60;
 
@@ -21,25 +25,51 @@ export const handler = async (event: DynamoDBStreamEvent): Promise<DynamoDBBatch
         if (!avant.statut || avant.statut === apres.statut) continue;
 
         try {
-            await db.send(
-                new PutCommand({
-                    TableName: TABLE_NAME,
-                    Item: {
-                        ...cles.historiqueStatut(apres.id, apres.revision),
-                        type: 'HISTORIQUE_STATUT',
-                        serviceId: apres.id,
-                        ancienStatut: avant.statut,
-                        nouveauStatut: apres.statut,
-                        revision: apres.revision,
-                        changeLe: apres.modifieLe,
-                        // Calculé depuis la date du changement (pas Date.now()) : un rejeu produit exactement le même élément
-                        expireLe: Math.floor(Date.parse(apres.modifieLe) / 1000) + DUREE_DE_VIE_SECONDES,
-                    },
-                    ConditionExpression: 'attribute_not_exists(PK)',
+            try {
+                await db.send(
+                    new PutCommand({
+                        TableName: TABLE_NAME,
+                        Item: {
+                            ...cles.historiqueStatut(apres.id, apres.revision),
+                            type: 'HISTORIQUE_STATUT',
+                            serviceId: apres.id,
+                            ancienStatut: avant.statut,
+                            nouveauStatut: apres.statut,
+                            revision: apres.revision,
+                            changeLe: apres.modifieLe,
+                            expireLe: Math.floor(Date.parse(apres.modifieLe) / 1000) + DUREE_DE_VIE_SECONDES,
+                        },
+                        ConditionExpression: 'attribute_not_exists(PK)',
+                    }),
+                );
+            } catch (erreur) {
+                // Déjà historisé (rejeu) : on continue quand même vers la publication
+                if (!(erreur instanceof ConditionalCheckFailedException)) throw erreur;
+            }
+
+            const resultat = await eventBridge.send(
+                new PutEventsCommand({
+                    Entries: [
+                        {
+                            EventBusName: EVENT_BUS_NAME,
+                            Source: 'devhub.services',
+                            DetailType: 'ServiceStatutChange',
+                            Detail: JSON.stringify({
+                                serviceId: apres.id,
+                                ancienStatut: avant.statut,
+                                nouveauStatut: apres.statut,
+                                revision: apres.revision,
+                                changeLe: apres.modifieLe,
+                            }),
+                        },
+                    ],
                 }),
             );
+            // PutEvents répond 200 même si une entrée est refusée : il faut vérifier
+            if (resultat.FailedEntryCount) {
+                throw new Error(`PutEvents a refusé l'événement : ${resultat.Entries?.[0]?.ErrorCode}`);
+            }
         } catch (erreur) {
-            if (erreur instanceof ConditionalCheckFailedException) continue; // déjà historisé : doublon ignoré
             console.error('Échec de l’historisation', { sequence: record.dynamodb?.SequenceNumber, erreur });
             batchItemFailures.push({ itemIdentifier: record.dynamodb!.SequenceNumber! });
         }

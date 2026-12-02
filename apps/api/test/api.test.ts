@@ -15,7 +15,7 @@ describe('ApiStack', () => {
     });
 
     it('crée les 4 Lambdas, toutes en Node 24', () => {
-        template.resourceCountIs('AWS::Lambda::Function', 9);
+        template.resourceCountIs('AWS::Lambda::Function', 10);
         template.allResourcesProperties('AWS::Lambda::Function', {
             Runtime: 'nodejs24.x',
         });
@@ -41,6 +41,22 @@ describe('ApiStack', () => {
             StartingPosition: 'LATEST',
             FunctionResponseTypes: ['ReportBatchItemFailures'],
             FilterCriteria: Match.anyValue(),
+        });
+    });
+    test('Les changements de statut sont routés vers une file avec DLQ', () => {
+        template.hasResourceProperties('AWS::Events::Rule', {
+            EventPattern: {
+                source: ['devhub.services'],
+                'detail-type': ['ServiceStatutChange'],
+                detail: { nouveauStatut: ['deprecie'] },
+            },
+        });
+        template.hasResourceProperties('AWS::SQS::Queue', {
+            VisibilityTimeout: 30,
+            RedrivePolicy: { maxReceiveCount: 3, deadLetterTargetArn: Match.anyValue() },
+        });
+        template.hasResourceProperties('AWS::Lambda::EventSourceMapping', {
+            DestinationConfig: { OnFailure: { Destination: Match.anyValue() } },
         });
     });
 });

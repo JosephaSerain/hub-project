@@ -4,10 +4,16 @@ import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
 import { marshall } from '@aws-sdk/util-dynamodb';
 import type { DynamoDBRecord, DynamoDBStreamEvent } from 'aws-lambda';
 import { handler } from '../src/handlers/streams/historiser-statut'
+import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
+
 
 const ddbMock = mockClient(DynamoDBDocumentClient);
-beforeEach(() => ddbMock.reset());
-
+const ebMock = mockClient(EventBridgeClient);
+beforeEach(() => {
+    ddbMock.reset();
+    ebMock.reset();
+    ebMock.on(PutEventsCommand).resolves({ FailedEntryCount: 0, Entries: [{ EventId: 'e1' }] });
+});
 const service = {
     PK: 'SERVICE#panier', SK: 'METADATA', type: 'SERVICE', id: 'panier',
     statut: 'production', revision: 3, modifieLe: '2026-11-25T10:00:00.000Z',
@@ -56,13 +62,46 @@ describe('Historisation des statuts (stream)', () => {
     });
 
     it('signale uniquement l’enregistrement en échec', async () => {
-        const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+        const consoleError = jest.spyOn(console, 'error').mockImplementation(() => { });
         ddbMock.on(PutCommand).rejects(new Error('ProvisionedThroughputExceeded'));
 
         const res = await handler(evenement(enregistrement(service, changement, '42')));
 
         expect(res.batchItemFailures).toEqual([{ itemIdentifier: '42' }]);
         expect(consoleError).toHaveBeenCalledWith('Échec de l’historisation', expect.objectContaining({ sequence: '42' }));
+        consoleError.mockRestore();
+    });
+    it('publie un événement ServiceStatutChange sur le bus', async () => {
+        ddbMock.on(PutCommand).resolves({});
+
+        await handler(evenement(enregistrement(service, changement)));
+
+        const entree = ebMock.commandCalls(PutEventsCommand)[0].args[0].input.Entries![0];
+        expect(entree).toMatchObject({
+            EventBusName: 'bus-de-test',
+            Source: 'devhub.services',
+            DetailType: 'ServiceStatutChange',
+        });
+        expect(JSON.parse(entree.Detail!)).toMatchObject({ serviceId: 'panier', nouveauStatut: 'deprecie', revision: 4 });
+    });
+
+    it('publie quand même si l’historique existait déjà (rejeu)', async () => {
+        ddbMock.on(PutCommand).rejects(new ConditionalCheckFailedException({ message: 'doublon', $metadata: {} }));
+
+        const res = await handler(evenement(enregistrement(service, changement)));
+
+        expect(res.batchItemFailures).toEqual([]);
+        expect(ebMock.commandCalls(PutEventsCommand)).toHaveLength(1);
+    });
+
+    it('signale un échec si EventBridge refuse l’événement malgré la réponse 200', async () => {
+        const consoleError = jest.spyOn(console, 'error').mockImplementation(() => { });
+        ddbMock.on(PutCommand).resolves({});
+        ebMock.on(PutEventsCommand).resolves({ FailedEntryCount: 1, Entries: [{ ErrorCode: 'InternalFailure' }] });
+
+        const res = await handler(evenement(enregistrement(service, changement, '7')));
+
+        expect(res.batchItemFailures).toEqual([{ itemIdentifier: '7' }]);
         consoleError.mockRestore();
     });
 });

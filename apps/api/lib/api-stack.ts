@@ -6,7 +6,11 @@ import { NodejsFunction } from 'aws-cdk-lib/aws-lambda-nodejs';
 import { HttpApi, HttpMethod } from 'aws-cdk-lib/aws-apigatewayv2';
 import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations';
 import { AttributeType, BillingMode, StreamViewType, Table } from 'aws-cdk-lib/aws-dynamodb';
-import { DynamoEventSource } from 'aws-cdk-lib/aws-lambda-event-sources';
+import { Duration } from 'aws-cdk-lib';
+import { EventBus, Rule } from 'aws-cdk-lib/aws-events';
+import { SqsQueue } from 'aws-cdk-lib/aws-events-targets';
+import { Queue } from 'aws-cdk-lib/aws-sqs';
+import { DynamoEventSource, SqsDlq, SqsEventSource } from 'aws-cdk-lib/aws-lambda-event-sources';
 
 export class ApiStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props?: cdk.StackProps) {
@@ -113,10 +117,14 @@ export class ApiStack extends cdk.Stack {
       methods: [HttpMethod.GET],
       integration: new HttpLambdaIntegration('ListStatusServicesIntegration', listStatusServicesFn),
     });
+    const bus = new EventBus(this, 'DevHubBus', { eventBusName: 'devhub' });
+    const dlqHistorique = new Queue(this, 'DlqHistorique', { retentionPeriod: cdk.Duration.days(14) });
 
     const historiserStatut = lambda('HistoriserStatutFunction', 'streams/historiser-statut.ts');
     // Moindre privilège : uniquement PutItem (la lecture du stream est accordée par DynamoEventSource)
     table.grant(historiserStatut, 'dynamodb:PutItem');
+    historiserStatut.addEnvironment('EVENT_BUS_NAME', bus.eventBusName);
+    bus.grantPutEventsTo(historiserStatut);
 
     historiserStatut.addEventSource(
       new DynamoEventSource(table, {
@@ -131,7 +139,33 @@ export class ApiStack extends cdk.Stack {
             dynamodb: { NewImage: { type: { S: FilterRule.isEqual('SERVICE') } } },
           }),
         ],
+        onFailure: new SqsDlq(dlqHistorique),
       }),
     );
+
+    // Notification des dépréciations : règle EventBridge → file SQS (avec DLQ) → Lambda
+    const dlqNotifications = new Queue(this, 'DlqNotifications', { retentionPeriod: cdk.Duration.days(14) });
+    const fileNotifications = new Queue(this, 'FileNotifications', {
+      visibilityTimeout: cdk.Duration.seconds(30), // ≥ 6 × le timeout de la Lambda (3 s par défaut)
+      deadLetterQueue: { queue: dlqNotifications, maxReceiveCount: 3 },
+    });
+
+    new Rule(this, 'ServiceDeprecieRule', {
+      eventBus: bus,
+      eventPattern: {
+        source: ['devhub.services'],
+        detailType: ['ServiceStatutChange'],
+        detail: { nouveauStatut: ['deprecie'] },
+      },
+      targets: [new SqsQueue(fileNotifications)],
+    });
+
+    const notifierDepreciation = lambda('NotifierDepreciationFunction', 'events/notifier-depreciation.ts');
+    notifierDepreciation.addEventSource(
+      new SqsEventSource(fileNotifications, { batchSize: 10, reportBatchItemFailures: true }),
+    );
+
+    new cdk.CfnOutput(this, 'FileNotificationsUrl', { value: fileNotifications.queueUrl });
+    new cdk.CfnOutput(this, 'DlqNotificationsUrl', { value: dlqNotifications.queueUrl });
   }
 }
