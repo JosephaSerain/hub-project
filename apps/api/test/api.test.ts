@@ -15,7 +15,7 @@ describe('ApiStack', () => {
     });
 
     it('crée les 4 Lambdas, toutes en Node 24', () => {
-        template.resourceCountIs('AWS::Lambda::Function', 10);
+        template.resourceCountIs('AWS::Lambda::Function', 12);
         template.allResourcesProperties('AWS::Lambda::Function', {
             Runtime: 'nodejs24.x',
         });
@@ -63,6 +63,12 @@ describe('ApiStack', () => {
         template.hasResourceProperties('AWS::DynamoDB::Table', {
             KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
             TimeToLiveSpecification: { AttributeName: 'expiration', Enabled: true },
+        });
+    });
+    test('Le pipeline de déploiement est une machine à états tracée', () => {
+        template.resourceCountIs('AWS::StepFunctions::StateMachine', 1);
+        template.hasResourceProperties('AWS::StepFunctions::StateMachine', {
+            TracingConfiguration: { Enabled: true },
         });
     });
 });
