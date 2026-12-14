@@ -59,5 +59,11 @@ describe('ApiStack', () => {
             DestinationConfig: { OnFailure: { Destination: Match.anyValue() } },
         });
     });
+    test('Une table dédiée à l’idempotence, avec TTL', () => {
+        template.hasResourceProperties('AWS::DynamoDB::Table', {
+            KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+            TimeToLiveSpecification: { AttributeName: 'expiration', Enabled: true },
+        });
+    });
 });
 

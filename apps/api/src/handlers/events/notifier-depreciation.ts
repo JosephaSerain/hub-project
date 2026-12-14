@@ -1,4 +1,8 @@
-import type { EventBridgeEvent, SQSBatchResponse, SQSEvent } from 'aws-lambda';
+import { BatchProcessor, EventType, processPartialResponse } from '@aws-lambda-powertools/batch';
+import { IdempotencyConfig, makeIdempotent } from '@aws-lambda-powertools/idempotency';
+import { DynamoDBPersistenceLayer } from '@aws-lambda-powertools/idempotency/dynamodb';
+import { Logger } from '@aws-lambda-powertools/logger';
+import type { Context, EventBridgeEvent, SQSEvent, SQSRecord } from 'aws-lambda';
 
 type StatutChange = {
     serviceId: string;
@@ -8,31 +12,39 @@ type StatutChange = {
     changeLe: string;
 };
 
-export const handler = async (event: SQSEvent): Promise<SQSBatchResponse> => {
-    const batchItemFailures: SQSBatchResponse['batchItemFailures'] = [];
+const logger = new Logger({ serviceName: 'devhub-notifications' });
+const processor = new BatchProcessor(EventType.SQS);
 
-    for (const message of event.Records) {
-        const tentative = message.attributes.ApproximateReceiveCount;
-        try {
-            // Le corps du message SQS est l'événement EventBridge complet
-            const evenement = JSON.parse(message.body) as EventBridgeEvent<'ServiceStatutChange', StatutChange>;
-            if (!evenement.detail?.serviceId) throw new Error('Événement sans serviceId');
+const config = new IdempotencyConfig({
+    // Clé MÉTIER : le même changement de statut, quel que soit le message qui le transporte
+    eventKeyJmesPath: '[serviceId, revision]',
+    expiresAfterSeconds: 24 * 60 * 60,
+});
 
-            // Plus tard : Slack, e-mail… Pour l'instant, un log structuré
-            console.log(
-                JSON.stringify({
-                    message: 'Service déprécié : prévenir les équipes consommatrices',
-                    serviceId: evenement.detail.serviceId,
-                    revision: evenement.detail.revision,
-                    evenementId: evenement.id,
-                    tentative,
-                }),
-            );
-        } catch (erreur) {
-            console.error('Échec du traitement', { messageId: message.messageId, tentative, erreur });
-            batchItemFailures.push({ itemIdentifier: message.messageId });
-        }
-    }
+const notifier = makeIdempotent(
+    async (changement: StatutChange) => {
+        // Plus tard : Slack, e-mail… C'est l'effet de bord qu'on ne veut produire qu'une fois
+        logger.info('Service déprécié : prévenir les équipes consommatrices', {
+            serviceId: changement.serviceId,
+            revision: changement.revision,
+        });
+        return { notifie: true };
+    },
+    {
+        persistenceStore: new DynamoDBPersistenceLayer({ tableName: process.env.IDEMPOTENCY_TABLE_NAME! }),
+        config,
+    },
+);
 
-    return { batchItemFailures };
+const traiterMessage = async (record: SQSRecord) => {
+    const evenement = JSON.parse(record.body) as EventBridgeEvent<'ServiceStatutChange', StatutChange>;
+    if (!evenement.detail?.serviceId) throw new Error('Événement sans serviceId');
+    await notifier(evenement.detail);
+};
+
+export const handler = async (event: SQSEvent, context: Context) => {
+    logger.addContext(context);
+    // Permet à Powertools de savoir combien de temps il reste avant le timeout de la Lambda
+    config.registerLambdaContext(context);
+    return processPartialResponse(event, traiterMessage, processor);
 };

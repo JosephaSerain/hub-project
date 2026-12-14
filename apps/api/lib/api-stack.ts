@@ -164,6 +164,15 @@ export class ApiStack extends cdk.Stack {
     notifierDepreciation.addEventSource(
       new SqsEventSource(fileNotifications, { batchSize: 10, reportBatchItemFailures: true }),
     );
+    // Table dédiée à l'idempotence (format attendu par Powertools : clé « id », TTL « expiration »)
+    const tableIdempotence = new Table(this, 'IdempotenceTable', {
+      partitionKey: { name: 'id', type: AttributeType.STRING },
+      billingMode: BillingMode.PAY_PER_REQUEST,
+      timeToLiveAttribute: 'expiration',
+      removalPolicy: cdk.RemovalPolicy.DESTROY,
+    });
+    tableIdempotence.grantReadWriteData(notifierDepreciation);
+    notifierDepreciation.addEnvironment('IDEMPOTENCY_TABLE_NAME', tableIdempotence.tableName);
 
     new cdk.CfnOutput(this, 'FileNotificationsUrl', { value: fileNotifications.queueUrl });
     new cdk.CfnOutput(this, 'DlqNotificationsUrl', { value: dlqNotifications.queueUrl });
