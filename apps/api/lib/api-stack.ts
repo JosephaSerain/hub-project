@@ -11,6 +11,8 @@ import { EventBus, Rule } from 'aws-cdk-lib/aws-events';
 import { SqsQueue } from 'aws-cdk-lib/aws-events-targets';
 import { Queue } from 'aws-cdk-lib/aws-sqs';
 import { DynamoEventSource, SqsDlq, SqsEventSource } from 'aws-cdk-lib/aws-lambda-event-sources';
+import * as sfn from 'aws-cdk-lib/aws-stepfunctions';
+import * as tasks from 'aws-cdk-lib/aws-stepfunctions-tasks';
 
 export class ApiStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props?: cdk.StackProps) {
@@ -176,5 +178,141 @@ export class ApiStack extends cdk.Stack {
 
     new cdk.CfnOutput(this, 'FileNotificationsUrl', { value: fileNotifications.queueUrl });
     new cdk.CfnOutput(this, 'DlqNotificationsUrl', { value: dlqNotifications.queueUrl });
+    // ---------- Pipeline de déploiement (Step Functions) ----------
+    const { JsonPath } = sfn;
+    const texte = tasks.DynamoAttributeValue.fromString;
+    const cleService = {
+      PK: texte(JsonPath.format('SERVICE#{}', JsonPath.stringAt('$.serviceId'))),
+      SK: texte('METADATA'),
+    };
+    const cleDeploiement = {
+      PK: texte(JsonPath.format('SERVICE#{}', JsonPath.stringAt('$.serviceId'))),
+      SK: texte(JsonPath.format('DEPLOY#{}#{}', JsonPath.stringAt('$.demandeLe'), JsonPath.stringAt('$.deploiementId'))),
+    };
+
+    const lireService = new tasks.DynamoGetItem(this, 'LireService', {
+      table,
+      key: cleService,
+      resultPath: '$.service',
+    });
+
+    const enregistrer = new tasks.DynamoPutItem(this, 'EnregistrerDeploiement', {
+      table,
+      item: {
+        ...cleDeploiement,
+        type: texte('DEPLOIEMENT'),
+        id: texte(JsonPath.stringAt('$.deploiementId')),
+        service: texte(JsonPath.stringAt('$.serviceId')),
+        version: texte(JsonPath.stringAt('$.version')),
+        deployePar: texte(JsonPath.stringAt('$.deployePar')),
+        deployeLe: texte(JsonPath.stringAt('$.demandeLe')),
+        statutDeploiement: texte('EN_COURS'),
+      },
+      resultPath: JsonPath.DISCARD,
+    });
+
+    const attendre = new sfn.Wait(this, 'Attendre', {
+      time: sfn.WaitTime.duration(cdk.Duration.seconds(5)),
+    });
+
+    const verifierSanteFn = lambda('VerifierSanteFunction', 'pipelines/verifier-sante.ts');
+    const verifierSante = new tasks.LambdaInvoke(this, 'VerifierSante', {
+      lambdaFunction: verifierSanteFn,
+      payload: sfn.TaskInput.fromObject({
+        serviceId: JsonPath.stringAt('$.serviceId'),
+        version: JsonPath.stringAt('$.version'),
+        tentative: JsonPath.numberAt('$$.State.RetryCount'), // $$ = l'objet de contexte de l'exécution
+      }),
+      payloadResponseOnly: true,
+      resultPath: '$.sante',
+    });
+
+    const marquer = (id: string, statut: string) =>
+      new tasks.DynamoUpdateItem(this, id, {
+        table,
+        key: cleDeploiement,
+        updateExpression: 'SET statutDeploiement = :statut',
+        expressionAttributeValues: { ':statut': texte(statut) },
+        resultPath: JsonPath.DISCARD,
+      });
+
+    const echec = marquer('MarquerEchec', 'ECHEC').next(
+      new sfn.Fail(this, 'DeploiementEchoue', {
+        errorPath: JsonPath.stringAt('$.erreur.Error'),
+        causePath: JsonPath.stringAt('$.erreur.Cause'),
+      }),
+    );
+
+    verifierSante.addRetry({
+      errors: ['ServiceIndisponibleError'],
+      interval: cdk.Duration.seconds(2),
+      backoffRate: 2,
+      maxAttempts: 2,
+    });
+    verifierSante.addCatch(echec, { errors: ['States.ALL'], resultPath: '$.erreur' });
+
+    const mettreAJourService = new tasks.DynamoUpdateItem(this, 'MettreAJourService', {
+      table,
+      key: cleService,
+      updateExpression: 'SET versionCourante = :version, dernierDeploiementLe = :date',
+      expressionAttributeValues: {
+        ':version': texte(JsonPath.stringAt('$.version')),
+        ':date': texte(JsonPath.stringAt('$.demandeLe')),
+      },
+      resultPath: JsonPath.DISCARD,
+    });
+
+    const publier = new tasks.EventBridgePutEvents(this, 'PublierDeploiementTermine', {
+      entries: [
+        {
+          eventBus: bus,
+          source: 'devhub.deployments',
+          detailType: 'DeploiementTermine',
+          detail: sfn.TaskInput.fromObject({
+            serviceId: JsonPath.stringAt('$.serviceId'),
+            version: JsonPath.stringAt('$.version'),
+            deploiementId: JsonPath.stringAt('$.deploiementId'),
+          }),
+        },
+      ],
+      resultPath: JsonPath.DISCARD,
+    });
+
+    const definition = lireService.next(
+      new sfn.Choice(this, 'ServiceDeployable')
+        .when(
+          sfn.Condition.isNotPresent('$.service.Item'),
+          new sfn.Fail(this, 'ServiceInconnu', { error: 'ServiceInconnu', cause: 'Le service n’existe pas' }),
+        )
+        .when(
+          sfn.Condition.stringEquals('$.service.Item.statut.S', 'deprecie'),
+          new sfn.Fail(this, 'ServiceDeprecie', { error: 'ServiceDeprecie', cause: 'Un service déprécié ne peut plus être déployé' }),
+        )
+        .otherwise(
+          enregistrer
+            .next(attendre)
+            .next(verifierSante)
+            .next(marquer('MarquerSucces', 'SUCCES'))
+            .next(mettreAJourService)
+            .next(publier)
+            .next(new sfn.Succeed(this, 'Deploye')),
+        ),
+    );
+
+    const pipeline = new sfn.StateMachine(this, 'PipelineDeploiement', {
+      definitionBody: sfn.DefinitionBody.fromChainable(definition),
+      timeout: cdk.Duration.minutes(5),
+      tracingEnabled: true,
+    });
+
+    const demarrerPipelineFn = lambda('DemarrerPipelineFunction', 'pipelines/demarrer.ts');
+    demarrerPipelineFn.addEnvironment('STATE_MACHINE_ARN', pipeline.stateMachineArn);
+    pipeline.grantStartExecution(demarrerPipelineFn);
+
+    api.addRoutes({
+      path: '/services/{id}/pipelines',
+      methods: [HttpMethod.POST],
+      integration: new HttpLambdaIntegration('DemarrerPipelineIntegration', demarrerPipelineFn),
+    });
   }
 }
