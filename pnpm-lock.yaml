@@ -20,6 +20,15 @@ importers:
 
   apps/api:
     dependencies:
+      '@aws-lambda-powertools/batch':
+        specifier: ^2.37.0
+        version: 2.37.0
+      '@aws-lambda-powertools/idempotency':
+        specifier: ^2.37.0
+        version: 2.37.0(@aws-sdk/client-dynamodb@3.1170.0)(@aws-sdk/lib-dynamodb@3.1170.0(@aws-sdk/client-dynamodb@3.1170.0))
+      '@aws-lambda-powertools/logger':
+        specifier: ^2.37.0
+        version: 2.37.0(@aws-lambda-powertools/jmespath@2.37.0)
       '@aws-sdk/client-dynamodb':
         specifier: ^3.1170.0
         version: 3.1170.0
@@ -196,6 +205,46 @@ packages:
     bundledDependencies:
       - jsonschema
       - semver
+
+  '@aws-lambda-powertools/batch@2.37.0':
+    resolution: {integrity: sha512-rOIbpSspYEN5EJPGvclw1gatFDL57uLzHdun3ipquXyhIJSaX/mgRiJzTv6eBBpfe0zklKD28A9XtUwnVJLQ5A==}
+
+  '@aws-lambda-powertools/commons@2.37.0':
+    resolution: {integrity: sha512-YT+yg8u8EMU5szM0howYP7j3r/fIzDjuf8A8NWu8IK3rCHin+7q4A2b1vqkKQJRnQHFm6deSYVtf403eCIEFDg==}
+
+  '@aws-lambda-powertools/idempotency@2.37.0':
+    resolution: {integrity: sha512-LxsYK6sV49rlDdK8zkEWstaDg2acKlOtL1fOeUzYr24B+Abq+aK2xO01qwRWq0RTGnq5hVBC9IeYDSGFihku4A==}
+    peerDependencies:
+      '@aws-sdk/client-dynamodb': '>=3.x'
+      '@aws-sdk/lib-dynamodb': '>=3.x'
+      '@middy/core': 4.x || 5.x || 6.x || 7.x
+      '@redis/client': ^6.3.1
+      '@valkey/valkey-glide': ^2.5.3
+    peerDependenciesMeta:
+      '@aws-sdk/client-dynamodb':
+        optional: true
+      '@aws-sdk/lib-dynamodb':
+        optional: true
+      '@middy/core':
+        optional: true
+      '@redis/client':
+        optional: true
+      '@valkey/valkey-glide':
+        optional: true
+
+  '@aws-lambda-powertools/jmespath@2.37.0':
+    resolution: {integrity: sha512-svqTeSLMt6qyWdTPPO/SMcZSx0j3o91vYQ3eHJLcHAthgSLZ5Ih1GgWcwNPPuiAzrQ0UxVNMAufVO4w2Nw/LJg==}
+
+  '@aws-lambda-powertools/logger@2.37.0':
+    resolution: {integrity: sha512-1Z+1AhvBlW5qIDcCwv4YjWXe/vRWge+ARxpawqgRdTbsyST4eClR8EridibjV/yC38VtsEMnZkZLuYkf8JD5/w==}
+    peerDependencies:
+      '@aws-lambda-powertools/jmespath': 2.37.0
+      '@middy/core': 4.x || 5.x || 6.x || 7.x
+    peerDependenciesMeta:
+      '@aws-lambda-powertools/jmespath':
+        optional: true
+      '@middy/core':
+        optional: true
 
   '@aws-sdk/client-dynamodb@3.1170.0':
     resolution: {integrity: sha512-wg/UTlI2OYKdn9LUIOWAliTewoCdQa8HCVsJcZwf9XxO1ChsT8ZvRc4DEJVhwIkGS/JTlWW0Sv77qxn9Fy5YJQ==}
@@ -1320,6 +1369,9 @@ packages:
   '@smithy/types@4.20.0':
     resolution: {integrity: sha512-lCA6QG22dPk9ecHbv91jDQZsmtPUjdS1aE2Il6NNPqe7DrYc0dZQi6DhcESk2KYXH2sp5xbAcGdYMZDFnuzA2A==}
     engines: {node: '>=18.0.0'}
+
+  '@standard-schema/spec@1.1.0':
+    resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
 
   '@swc/core-darwin-arm64@1.16.22':
     resolution: {integrity: sha512-PddkOjOK3MK01AVOvqG309iAJ0hn5vK37ug9g5Zt5e2aWF3IhVLdDLjMePXts1zi8yc4ild2h9FYCkVYb5+Qcw==}
@@ -2950,6 +3002,33 @@ snapshots:
 
   '@aws-cdk/cloud-assembly-schema@55.6.0': {}
 
+  '@aws-lambda-powertools/batch@2.37.0':
+    dependencies:
+      '@aws-lambda-powertools/commons': 2.37.0
+      '@standard-schema/spec': 1.1.0
+
+  '@aws-lambda-powertools/commons@2.37.0':
+    dependencies:
+      '@aws/lambda-invoke-store': 0.3.0
+
+  '@aws-lambda-powertools/idempotency@2.37.0(@aws-sdk/client-dynamodb@3.1170.0)(@aws-sdk/lib-dynamodb@3.1170.0(@aws-sdk/client-dynamodb@3.1170.0))':
+    dependencies:
+      '@aws-lambda-powertools/commons': 2.37.0
+      '@aws-lambda-powertools/jmespath': 2.37.0
+    optionalDependencies:
+      '@aws-sdk/client-dynamodb': 3.1170.0
+      '@aws-sdk/lib-dynamodb': 3.1170.0(@aws-sdk/client-dynamodb@3.1170.0)
+
+  '@aws-lambda-powertools/jmespath@2.37.0':
+    dependencies:
+      '@aws-lambda-powertools/commons': 2.37.0
+
+  '@aws-lambda-powertools/logger@2.37.0(@aws-lambda-powertools/jmespath@2.37.0)':
+    dependencies:
+      '@aws-lambda-powertools/commons': 2.37.0
+    optionalDependencies:
+      '@aws-lambda-powertools/jmespath': 2.37.0
+
   '@aws-sdk/client-dynamodb@3.1170.0':
     dependencies:
       '@aws-sdk/core': 3.981.0
@@ -4234,6 +4313,8 @@ snapshots:
   '@smithy/types@4.20.0':
     dependencies:
       tslib: 2.8.1
+
+  '@standard-schema/spec@1.1.0': {}
 
   '@swc/core-darwin-arm64@1.16.22':
     optional: true
