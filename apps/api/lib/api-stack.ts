@@ -1,7 +1,7 @@
 import * as path from 'node:path';
 import * as cdk from 'aws-cdk-lib/core';
 import { Construct } from 'constructs';
-import { FilterCriteria, FilterRule, Runtime, StartingPosition } from 'aws-cdk-lib/aws-lambda';
+import { FilterCriteria, FilterRule, Runtime, StartingPosition, Tracing } from 'aws-cdk-lib/aws-lambda';
 import { NodejsFunction } from 'aws-cdk-lib/aws-lambda-nodejs';
 import { HttpApi, HttpMethod } from 'aws-cdk-lib/aws-apigatewayv2';
 import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations';
@@ -13,6 +13,10 @@ import { Queue } from 'aws-cdk-lib/aws-sqs';
 import { DynamoEventSource, SqsDlq, SqsEventSource } from 'aws-cdk-lib/aws-lambda-event-sources';
 import * as sfn from 'aws-cdk-lib/aws-stepfunctions';
 import * as tasks from 'aws-cdk-lib/aws-stepfunctions-tasks';
+import { Alarm, ComparisonOperator, Dashboard, GraphWidget, type IMetric, Metric, TreatMissingData } from 'aws-cdk-lib/aws-cloudwatch';
+import { SnsAction } from 'aws-cdk-lib/aws-cloudwatch-actions';
+import { Topic } from 'aws-cdk-lib/aws-sns';
+import { EmailSubscription } from 'aws-cdk-lib/aws-sns-subscriptions';
 
 export class ApiStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props?: cdk.StackProps) {
@@ -58,6 +62,8 @@ export class ApiStack extends cdk.Stack {
         entry: path.join(__dirname, `../src/handlers/${fichier}`),
         runtime: Runtime.NODEJS_24_X,
         environment,
+        memorySize: 512, // plus de mémoire = plus de CPU : cold starts plus courts, coût quasi identique
+        tracing: Tracing.ACTIVE, // X-Ray
       });
 
     const createFn = lambda('CreateServiceFunction', 'services/create.ts');
@@ -313,6 +319,84 @@ export class ApiStack extends cdk.Stack {
       path: '/services/{id}/pipelines',
       methods: [HttpMethod.POST],
       integration: new HttpLambdaIntegration('DemarrerPipelineIntegration', demarrerPipelineFn),
+    });
+
+    // ---------- Observabilité ----------
+    const alertes = new Topic(this, 'Alertes');
+    // L'adresse vient de l'environnement : jamais d'adresse personnelle dans le dépôt
+    const emailAlertes = process.env.ALERT_EMAIL;
+    if (emailAlertes) alertes.addSubscription(new EmailSubscription(emailAlertes));
+
+    const alarme = (id: string, metric: IMetric, description: string) => {
+      const a = new Alarm(this, id, {
+        metric,
+        threshold: 1,
+        evaluationPeriods: 1,
+        comparisonOperator: ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+        treatMissingData: TreatMissingData.NOT_BREACHING, // pas de donnée = tout va bien
+        alarmDescription: description,
+      });
+      a.addAlarmAction(new SnsAction(alertes));
+      a.addOkAction(new SnsAction(alertes)); // prévenir aussi quand ça revient à la normale
+      return a;
+    };
+
+    const uneMinute = cdk.Duration.minutes(1);
+    alarme(
+      'AlarmeDlqNotifications',
+      dlqNotifications.metricApproximateNumberOfMessagesVisible({ period: uneMinute, statistic: 'Maximum' }),
+      'Des notifications de dépréciation ont échoué 3 fois : inspecter la DLQ puis rejouer (redrive)',
+    );
+    alarme(
+      'AlarmeDlqHistorique',
+      dlqHistorique.metricApproximateNumberOfMessagesVisible({ period: uneMinute, statistic: 'Maximum' }),
+      'Des enregistrements du stream n’ont pas pu être historisés : à relire dans le stream sous 24 h',
+    );
+    alarme(
+      'AlarmePipelineEchecs',
+      pipeline.metricFailed({ period: uneMinute, statistic: 'Sum' }),
+      'Un pipeline de déploiement a échoué',
+    );
+
+    new Dashboard(this, 'DevHubDashboard', {
+      dashboardName: 'DevHub',
+      widgets: [
+        [
+          new GraphWidget({
+            title: 'API : requêtes et erreurs',
+            left: [api.metricCount(), api.metricClientError(), api.metricServerError()],
+            width: 12,
+          }),
+          new GraphWidget({
+            title: 'API : latence p50 / p99',
+            left: [api.metricLatency({ statistic: 'p50' }), api.metricLatency({ statistic: 'p99' })],
+            width: 12,
+          }),
+        ],
+        [
+          new GraphWidget({
+            title: 'Pipelines de déploiement',
+            left: [pipeline.metricSucceeded(), pipeline.metricFailed()],
+            width: 12,
+          }),
+          new GraphWidget({
+            title: 'Notifications (gauche) et DLQ (droite)',
+            left: [
+              new Metric({
+                namespace: 'DevHub',
+                metricName: 'NotificationsDepreciation',
+                dimensionsMap: { service: 'devhub-notifications' },
+                statistic: 'Sum',
+              }),
+            ],
+            right: [
+              dlqNotifications.metricApproximateNumberOfMessagesVisible(),
+              dlqHistorique.metricApproximateNumberOfMessagesVisible(),
+            ],
+            width: 12,
+          }),
+        ],
+      ],
     });
   }
 }

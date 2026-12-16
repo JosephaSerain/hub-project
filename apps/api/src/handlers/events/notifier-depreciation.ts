@@ -3,6 +3,9 @@ import { IdempotencyConfig, makeIdempotent } from '@aws-lambda-powertools/idempo
 import { DynamoDBPersistenceLayer } from '@aws-lambda-powertools/idempotency/dynamodb';
 import { Logger } from '@aws-lambda-powertools/logger';
 import type { Context, EventBridgeEvent, SQSEvent, SQSRecord } from 'aws-lambda';
+import { Metrics, MetricUnit } from '@aws-lambda-powertools/metrics';
+
+const metrics = new Metrics({ namespace: 'DevHub', serviceName: 'devhub-notifications' });
 
 type StatutChange = {
     serviceId: string;
@@ -28,6 +31,7 @@ const notifier = makeIdempotent(
             serviceId: changement.serviceId,
             revision: changement.revision,
         });
+        metrics.addMetric('NotificationsDepreciation', MetricUnit.Count, 1);
         return { notifie: true };
     },
     {
@@ -44,7 +48,11 @@ const traiterMessage = async (record: SQSRecord) => {
 
 export const handler = async (event: SQSEvent, context: Context) => {
     logger.addContext(context);
-    // Permet à Powertools de savoir combien de temps il reste avant le timeout de la Lambda
     config.registerLambdaContext(context);
-    return processPartialResponse(event, traiterMessage, processor);
+    metrics.captureColdStartMetric(); // métrique ColdStart, émise seulement au premier appel d'un environnement
+    try {
+        return await processPartialResponse(event, traiterMessage, processor);
+    } finally {
+        metrics.publishStoredMetrics(); // écrit la ligne EMF, même si le lot échoue
+    }
 };

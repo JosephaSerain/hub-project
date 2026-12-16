@@ -71,5 +71,15 @@ describe('ApiStack', () => {
             TracingConfiguration: { Enabled: true },
         });
     });
+    test('Observabilité : traçage actif, alarmes, tableau de bord', () => {
+        template.hasResourceProperties('AWS::Lambda::Function', {
+            TracingConfig: { Mode: 'Active' },
+            MemorySize: 512,
+        });
+        template.resourceCountIs('AWS::CloudWatch::Alarm', 3);
+        template.resourceCountIs('AWS::CloudWatch::Dashboard', 1);
+        template.resourceCountIs('AWS::SNS::Topic', 1);
+        template.resourceCountIs('AWS::SNS::Subscription', 0); // pas d'adresse dans les tests
+    });
 });
 
