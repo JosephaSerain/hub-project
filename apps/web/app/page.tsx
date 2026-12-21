@@ -1,102 +1,46 @@
-import Image, { type ImageProps } from "next/image";
-import { Button } from "@repo/ui/button";
-import styles from "./page.module.css";
+import { auth0 } from '../lib/auth0';
 
-type Props = Omit<ImageProps, "src"> & {
-  srcLight: string;
-  srcDark: string;
-};
+// Décode la partie centrale d'un JWT (affichage pédagogique uniquement : aucune vérification de signature)
+function lireClaims(jwt: string) {
+  const [, payload] = jwt.split('.');
+  return JSON.parse(Buffer.from(payload!, 'base64url').toString('utf8')) as Record<string, unknown>;
+}
 
-const ThemeImage = (props: Props) => {
-  const { srcLight, srcDark, ...rest } = props;
+export default async function Accueil() {
+  const session = await auth0.getSession();
+
+  if (!session) {
+    return (
+      <section className="space-y-3">
+        <h1 className="text-2xl font-semibold">Bienvenue sur DevHub</h1>
+        <p className="text-slate-600">Connecte-toi pour accéder au catalogue des services.</p>
+      </section>
+    );
+  }
+
+  // Côté serveur uniquement : le token ne part jamais dans le navigateur
+  const { token } = await auth0.getAccessToken();
+  const claims = lireClaims(token);
 
   return (
-    <>
-      <Image {...rest} src={srcLight} className="imgLight" />
-      <Image {...rest} src={srcDark} className="imgDark" />
-    </>
-  );
-};
+    <section className="space-y-6">
+      <h1 className="text-2xl font-semibold">Bonjour {session.user.given_name ?? session.user.name}</h1>
 
-export default function Home() {
-  return (
-    <div className={styles.page}>
-      <main className={styles.main}>
-        <ThemeImage
-          className={styles.logo}
-          srcLight="turborepo-dark.svg"
-          srcDark="turborepo-light.svg"
-          alt="Turborepo logo"
-          width={180}
-          height={38}
-          priority
-        />
-        <ol>
-          <li>
-            Get started by editing <code>apps/web/app/page.tsx</code>
-          </li>
-          <li>Save and see your changes instantly.</li>
-        </ol>
-
-        <div className={styles.ctas}>
-          <a
-            className={styles.primary}
-            href="https://vercel.com/new/clone?demo-description=Learn+to+implement+a+monorepo+with+a+two+Next.js+sites+that+has+installed+three+local+packages.&demo-image=%2F%2Fimages.ctfassets.net%2Fe5382hct74si%2F4K8ZISWAzJ8X1504ca0zmC%2F0b21a1c6246add355e55816278ef54bc%2FBasic.png&demo-title=Monorepo+with+Turborepo&demo-url=https%3A%2F%2Fexamples-basic-web.vercel.sh%2F&from=templates&project-name=Monorepo+with+Turborepo&repository-name=monorepo-turborepo&repository-url=https%3A%2F%2Fgithub.com%2Fvercel%2Fturborepo%2Ftree%2Fmain%2Fexamples%2Fbasic&root-directory=apps%2Fdocs&skippable-integrations=1&teamSlug=vercel&utm_source=create-turbo"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className={styles.logo}
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={20}
-              height={20}
-            />
-            Deploy now
-          </a>
-          <a
-            href="https://turborepo.dev/docs?utm_source"
-            target="_blank"
-            rel="noopener noreferrer"
-            className={styles.secondary}
-          >
-            Read our docs
-          </a>
-        </div>
-        <Button appName="web" className={styles.secondary}>
-          Open alert
-        </Button>
-      </main>
-      <footer className={styles.footer}>
-        <a
-          href="https://vercel.com/templates?search=turborepo&utm_source=create-next-app&utm_medium=appdir-template&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/window.svg"
-            alt="Window icon"
-            width={16}
-            height={16}
-          />
-          Examples
-        </a>
-        <a
-          href="https://turborepo.dev?utm_source=create-turbo"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/globe.svg"
-            alt="Globe icon"
-            width={16}
-            height={16}
-          />
-          Go to turborepo.dev →
-        </a>
-      </footer>
-    </div>
+      <div className="rounded-lg border border-slate-200 bg-white p-5">
+        <h2 className="mb-3 font-medium">Ce que contient ton access token</h2>
+        <dl className="grid grid-cols-[10rem_1fr] gap-y-2 text-sm">
+          <dt className="text-slate-500">Émetteur (iss)</dt>
+          <dd className="font-mono">{String(claims.iss)}</dd>
+          <dt className="text-slate-500">Audience (aud)</dt>
+          <dd className="font-mono">{JSON.stringify(claims.aud)}</dd>
+          <dt className="text-slate-500">Scopes</dt>
+          <dd className="font-mono">{String(claims.scope)}</dd>
+          <dt className="text-slate-500">Permissions</dt>
+          <dd className="font-mono">{JSON.stringify(claims.permissions ?? [])}</dd>
+          <dt className="text-slate-500">Expire le</dt>
+          <dd className="font-mono">{new Date(Number(claims.exp) * 1000).toLocaleString('fr-FR')}</dd>
+        </dl>
+      </div>
+    </section>
   );
 }
