@@ -81,5 +81,32 @@ describe('ApiStack', () => {
         template.resourceCountIs('AWS::SNS::Topic', 1);
         template.resourceCountIs('AWS::SNS::Subscription', 0); // pas d'adresse dans les tests
     });
-});
 
+    test('Les routes sont protégées par un JWT authorizer Auth0', () => {
+        template.hasResourceProperties('AWS::ApiGatewayV2::Authorizer', {
+            AuthorizerType: 'JWT',
+            JwtConfiguration: {
+                Issuer: 'https://dev-vkrty7dw6ugsappf.us.auth0.com/',
+                Audience: ['https://api.devhub'],
+            },
+        });
+        template.hasResourceProperties('AWS::ApiGatewayV2::Route', {
+            RouteKey: 'PATCH /services/{id}/statut',
+            AuthorizationType: 'JWT',
+            AuthorizationScopes: ['services:write'],
+        });
+        template.hasResourceProperties('AWS::ApiGatewayV2::Route', {
+            RouteKey: 'GET /services/{id}',
+            AuthorizationType: 'JWT',
+            AuthorizationScopes: ['services:read'],
+        });
+    });
+
+    test('Seule la route /hello est publique', () => {
+        const routes = template.findResources('AWS::ApiGatewayV2::Route');
+        const publiques = Object.values(routes)
+            .filter((r) => r.Properties.AuthorizationType === 'NONE')
+            .map((r) => r.Properties.RouteKey);
+        expect(publiques).toEqual(['GET /hello']);
+    });
+});

@@ -3,7 +3,7 @@ import * as cdk from 'aws-cdk-lib/core';
 import { Construct } from 'constructs';
 import { FilterCriteria, FilterRule, Runtime, StartingPosition, Tracing } from 'aws-cdk-lib/aws-lambda';
 import { NodejsFunction } from 'aws-cdk-lib/aws-lambda-nodejs';
-import { HttpApi, HttpMethod } from 'aws-cdk-lib/aws-apigatewayv2';
+import { HttpApi, HttpMethod, HttpNoneAuthorizer } from 'aws-cdk-lib/aws-apigatewayv2';
 import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations';
 import { AttributeType, BillingMode, StreamViewType, Table } from 'aws-cdk-lib/aws-dynamodb';
 import { Duration } from 'aws-cdk-lib';
@@ -17,6 +17,8 @@ import { Alarm, ComparisonOperator, Dashboard, GraphWidget, type IMetric, Metric
 import { SnsAction } from 'aws-cdk-lib/aws-cloudwatch-actions';
 import { Topic } from 'aws-cdk-lib/aws-sns';
 import { EmailSubscription } from 'aws-cdk-lib/aws-sns-subscriptions';
+import { HttpJwtAuthorizer } from 'aws-cdk-lib/aws-apigatewayv2-authorizers';
+import { auth0Config, SCOPES } from './auth-config';
 
 export class ApiStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props?: cdk.StackProps) {
@@ -29,11 +31,17 @@ export class ApiStack extends cdk.Stack {
       timeout: cdk.Duration.seconds(10),
     });
 
-    const api = new HttpApi(this, 'DevHubApi');
+    const authorizer = new HttpJwtAuthorizer('Auth0Authorizer', auth0Config.issuer, {
+      jwtAudience: [auth0Config.audience],
+    });
+
+    // Par défaut, TOUTE route exige un token valide : on ne peut pas oublier d'en protéger une
+    const api = new HttpApi(this, 'DevHubApi', { defaultAuthorizer: authorizer });
     api.addRoutes({
       path: '/hello',
       methods: [HttpMethod.GET],
       integration: new HttpLambdaIntegration('HelloIntegration', helloFn),
+      authorizer: new HttpNoneAuthorizer(), // route publique, volontairement
     });
 
     // La table unique, avec PK / SK et deux index
@@ -78,16 +86,19 @@ export class ApiStack extends cdk.Stack {
       path: '/services',
       methods: [HttpMethod.POST],
       integration: new HttpLambdaIntegration('CreateServiceIntegration', createFn),
+      authorizationScopes: SCOPES.ecriture,
     });
     api.addRoutes({
       path: '/services/{id}',
       methods: [HttpMethod.GET],
       integration: new HttpLambdaIntegration('GetServiceIntegration', getFn),
+      authorizationScopes: SCOPES.lecture,
     });
     api.addRoutes({
       path: '/teams/{equipe}/services',
       methods: [HttpMethod.GET],
       integration: new HttpLambdaIntegration('ListTeamServicesIntegration', listTeamServicesFn),
+      authorizationScopes: SCOPES.lecture,
     });
 
     new cdk.CfnOutput(this, 'ApiUrl', { value: api.apiEndpoint });
@@ -102,11 +113,13 @@ export class ApiStack extends cdk.Stack {
       path: '/services/{id}/deployments',
       methods: [HttpMethod.POST],
       integration: new HttpLambdaIntegration('CreateDeploymentIntegration', createDeploymentFn),
+      authorizationScopes: SCOPES.ecriture,
     });
     api.addRoutes({
       path: '/services/{id}/deployments',
       methods: [HttpMethod.GET],
       integration: new HttpLambdaIntegration('ListDeploymentsIntegration', listDeploymentsFn),
+      authorizationScopes: SCOPES.lecture,
     });
 
     const updateStatusFn = lambda('UpdateServiceStatusFunction', 'services/update-status.ts');
@@ -119,11 +132,13 @@ export class ApiStack extends cdk.Stack {
       path: '/services/{id}/statut',
       methods: [HttpMethod.PATCH],
       integration: new HttpLambdaIntegration('UpdateServiceStatusIntegration', updateStatusFn),
+      authorizationScopes: SCOPES.ecriture,
     });
     api.addRoutes({
       path: '/statuts/{statut}/services',
       methods: [HttpMethod.GET],
       integration: new HttpLambdaIntegration('ListStatusServicesIntegration', listStatusServicesFn),
+      authorizationScopes: SCOPES.lecture,
     });
     const bus = new EventBus(this, 'DevHubBus', { eventBusName: 'devhub' });
     const dlqHistorique = new Queue(this, 'DlqHistorique', { retentionPeriod: cdk.Duration.days(14) });
@@ -319,6 +334,7 @@ export class ApiStack extends cdk.Stack {
       path: '/services/{id}/pipelines',
       methods: [HttpMethod.POST],
       integration: new HttpLambdaIntegration('DemarrerPipelineIntegration', demarrerPipelineFn),
+      authorizationScopes: SCOPES.ecriture,
     });
 
     // ---------- Observabilité ----------
