@@ -23,6 +23,9 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
             {/* Les routes /auth/* doivent être de vrais liens <a> (pas <Link>) : ce sont des redirections serveur */}
             {session ? (
               <div className="flex items-center gap-4 text-sm">
+                <Link href="/services" className="font-medium hover:underline">
+                  Catalogue
+                </Link>
                 <span className="text-slate-600">{session.user.name ?? session.user.email}</span>
                 <a href="/auth/logout" className="rounded-md border border-slate-300 px-3 py-1.5 hover:bg-slate-100">
                   Se déconnecter
