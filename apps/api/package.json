@@ -10,29 +10,29 @@
     "cdk": "cdk"
   },
   "devDependencies": {
-    "@swc/core": "^1.15.0",
+    "@swc/core": "^1.16.31",
     "@swc/jest": "^0.2.39",
-    "@types/aws-lambda": "^8.10.164",
+    "@types/aws-lambda": "^8.10.165",
     "@types/jest": "^30",
     "@types/node": "^24.10.1",
-    "aws-cdk": "2.1147.0",
+    "aws-cdk": "2.1151.0",
     "aws-sdk-client-mock": "^4.1.0",
     "esbuild": "^0.28.2",
     "jest": "^30",
-    "tsx": "^4.23.0",
-    "typescript": "~7.0.2"
+    "tsx": "^4.23.16",
+    "typescript": "~7.1.2"
   },
   "dependencies": {
     "@aws-lambda-powertools/batch": "^2.37.0",
     "@aws-lambda-powertools/idempotency": "^2.37.0",
     "@aws-lambda-powertools/logger": "^2.37.0",
     "@aws-lambda-powertools/metrics": "^2.37.0",
-    "@aws-sdk/client-dynamodb": "^3.1189.0",
-    "@aws-sdk/client-eventbridge": "^3.1189.0",
-    "@aws-sdk/client-sfn": "^3.1189.0",
-    "@aws-sdk/lib-dynamodb": "^3.1189.0",
-    "@aws-sdk/util-dynamodb": "^3.996.10",
-    "aws-cdk-lib": "^2.275.0",
+    "@aws-sdk/client-dynamodb": "^3.1194.0",
+    "@aws-sdk/client-eventbridge": "^3.1194.0",
+    "@aws-sdk/client-sfn": "^3.1194.0",
+    "@aws-sdk/lib-dynamodb": "^3.1194.0",
+    "@aws-sdk/util-dynamodb": "^3.996.11",
+    "aws-cdk-lib": "^2.279.0",
     "constructs": "^10.5.0",
     "zod": "^4.6.7"
   }
