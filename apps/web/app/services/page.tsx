@@ -11,7 +11,12 @@ export default async function Catalogue() {
 
     return (
         <section className="space-y-8">
-            <h1 className="text-2xl font-semibold">Catalogue des services</h1>
+            <div className="flex items-center justify-between">
+                <h1 className="text-2xl font-semibold">Catalogue des services</h1>
+                <Link href="/services/nouveau" className="rounded-md bg-slate-900 px-3 py-1.5 text-sm text-white hover:bg-slate-700">
+                    Nouveau service
+                </Link>
+            </div>
             {STATUTS.map((statut) => (
                 <div key={statut} className="space-y-3">
                     <h2 className="text-lg font-medium">{LIBELLES_STATUT[statut]}</h2>
