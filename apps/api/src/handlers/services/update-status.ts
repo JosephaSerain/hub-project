@@ -1,75 +1,73 @@
-import { UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
+import { UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { unmarshall } from '@aws-sdk/util-dynamodb';
-import { z } from 'zod';
 import type { APIGatewayProxyEventV2 } from 'aws-lambda';
+import { z } from 'zod';
+import { scopesDe } from '../../lib/auth';
 import { db, TABLE_NAME } from '../../lib/db';
 import { json } from '../../lib/http';
 import { cles, sansCles } from '../../lib/keys';
 
-const Slug = z.string().regex(/^[a-z0-9-]{2,40}$/);
-const ChangementStatut = z.object({
+const schema = z.object({
     statut: z.enum(['developpement', 'production', 'deprecie']),
-    revision: z.number().int().positive(),   // la révision que le client a lue
+    revision: z.number().int().min(1),
 });
 
 export const handler = async (event: APIGatewayProxyEventV2) => {
-    const id = Slug.safeParse(event.pathParameters?.id);
-    if (!id.success) {
-        return json(400, { error: 'Identifiant de service invalide' });
-    }
+    const id = event.pathParameters?.id;
 
-    let body: unknown;
+    let corps: unknown;
     try {
-        body = JSON.parse(event.body ?? '{}');
+        corps = JSON.parse(event.body ?? '{}');
     } catch {
-        return json(400, { error: 'Le body doit être du JSON valide' });
+        return json(400, { error: 'Corps JSON invalide' });
     }
-    const donnees = ChangementStatut.safeParse(body);
-    if (!donnees.success) {
-        return json(400, { error: 'Données invalides', details: donnees.error.issues });
+    const resultat = schema.safeParse(corps);
+    if (!id || !resultat.success) {
+        return json(400, { error: 'Requête invalide', details: resultat.error?.issues });
     }
 
-    const { statut, revision } = donnees.data;
+    const { statut, revision } = resultat.data;
+    // Règle métier : seul un administrateur peut faire sortir un service de l'état « déprécié »
+    const estAdmin = scopesDe(event).includes('services:admin');
     const maintenant = new Date().toISOString();
-    const { GSI2PK, GSI2SK } = cles.serviceParStatut(statut, maintenant, id.data);
+    const gsi2 = cles.serviceParStatut(statut, maintenant, id);
 
     try {
-        const resultat = await db.send(
+        const { Attributes } = await db.send(
             new UpdateCommand({
                 TableName: TABLE_NAME,
-                Key: cles.service(id.data),
-                // On change le statut ET les clés de GSI2, pour que l'index range le service au bon endroit
+                Key: cles.service(id),
                 UpdateExpression:
-                    'SET statut = :statut, GSI2PK = :gsi2pk, GSI2SK = :gsi2sk, modifieLe = :date, revision = revision + :un',
-                // Le verrouillage optimiste : seulement si personne n'a modifié le service depuis la lecture
-                ConditionExpression: 'revision = :revisionLue',
+                    'SET statut = :statut, GSI2PK = :gsi2pk, GSI2SK = :gsi2sk, modifieLe = :maintenant, revision = revision + :un',
+                // Vérification atomique : verrouillage optimiste + règle d'administration dans la même condition
+                ConditionExpression: estAdmin ? 'revision = :revisionLue' : 'revision = :revisionLue AND statut <> :deprecie',
                 ExpressionAttributeValues: {
                     ':statut': statut,
-                    ':gsi2pk': GSI2PK,
-                    ':gsi2sk': GSI2SK,
-                    ':date': maintenant,
+                    ':gsi2pk': gsi2.GSI2PK,
+                    ':gsi2sk': gsi2.GSI2SK,
+                    ':maintenant': maintenant,
                     ':un': 1,
                     ':revisionLue': revision,
+                    ...(estAdmin ? {} : { ':deprecie': 'deprecie' }),
                 },
-                ReturnValues: 'ALL_NEW',                          // renvoie l'élément après modification
-                ReturnValuesOnConditionCheckFailure: 'ALL_OLD',   // en cas d'échec, renvoie l'élément actuel
+                ReturnValues: 'ALL_NEW',
+                ReturnValuesOnConditionCheckFailure: 'ALL_OLD',
             }),
         );
-        return json(200, sansCles(resultat.Attributes ?? {}));
+        return json(200, sansCles(Attributes!));
     } catch (erreur) {
-        if (erreur instanceof ConditionalCheckFailedException) {
-            // Pas d'élément actuel → le service n'existe pas
-            if (!erreur.Item) {
-                return json(404, { error: 'Service introuvable' });
-            }
-            // Sinon, quelqu'un l'a modifié entre-temps : conflit
-            const actuel = unmarshall(erreur.Item);
-            return json(409, {
-                error: 'Le service a été modifié entre-temps. Relisez-le avant de réessayer.',
-                revisionActuelle: actuel.revision,
-            });
+        if (!(erreur instanceof ConditionalCheckFailedException)) throw erreur;
+        if (!erreur.Item) return json(404, { error: 'Service introuvable' });
+
+        const actuel = unmarshall(erreur.Item);
+        // Bonne révision, mais service déprécié : c'est la règle d'administration qui a refusé
+        if (!estAdmin && actuel.statut === 'deprecie' && actuel.revision === revision) {
+            return json(403, { error: 'Seul un administrateur peut réactiver un service déprécié' });
         }
-        throw erreur;
+        return json(409, {
+            error: 'Le service a été modifié entre-temps. Relisez-le avant de réessayer.',
+            revisionActuelle: actuel.revision,
+        });
     }
 };

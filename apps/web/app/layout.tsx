@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { auth0 } from '../lib/auth0';
+import { estAdmin } from '../lib/droits';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -11,6 +12,7 @@ export const metadata: Metadata = {
 
 export default async function RootLayout({ children }: { children: ReactNode }) {
   const session = await auth0.getSession();
+  const admin = session ? await estAdmin() : false;
 
   return (
     <html lang="fr">
@@ -26,6 +28,12 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
                 <Link href="/services" className="font-medium hover:underline">
                   Catalogue
                 </Link>
+                {/* Niveau 1 : confort uniquement, la page et l'API revérifient */}
+                {admin && (
+                  <Link href="/admin" className="font-medium hover:underline">
+                    Administration
+                  </Link>
+                )}
                 <span className="text-slate-600">{session.user.name ?? session.user.email}</span>
                 <a href="/auth/logout" className="rounded-md border border-slate-300 px-3 py-1.5 hover:bg-slate-100">
                   Se déconnecter

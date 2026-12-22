@@ -190,10 +190,11 @@ describe('PATCH /services/{id}/statut', () => {
 
         expect(res.statusCode).toBe(200);
         const input = ddbMock.commandCalls(UpdateCommand)[0].args[0].input;
-        expect(input.ConditionExpression).toBe('revision = :revisionLue');
+        expect(input.ConditionExpression).toBe('revision = :revisionLue AND statut <> :deprecie');
         expect(input.ExpressionAttributeValues).toMatchObject({
             ':revisionLue': 1,
             ':gsi2pk': 'STATUS#deprecie',
+            ':deprecie': 'deprecie',
         });
     });
 
@@ -250,5 +251,53 @@ describe('GET /statuts/{statut}/services', () => {
         const res = reponse(await listerParStatut(evenement({ pathParameters: { statut: 'archive' } })));
 
         expect(res.statusCode).toBe(400);
+    });
+});
+
+describe('Réactivation d’un service déprécié (règle d’administration)', () => {
+    const patch = (revision: number, scope: string) =>
+        ({
+            pathParameters: { id: 'panier' },
+            body: JSON.stringify({ statut: 'production', revision }),
+            requestContext: { authorizer: { jwt: { claims: { scope } } } },
+        }) as unknown as APIGatewayProxyEventV2;
+
+    const echecCondition = (item: Record<string, unknown>) =>
+        new ConditionalCheckFailedException({ message: 'condition', $metadata: {}, Item: marshall(item) });
+
+    it('ajoute la condition « pas déprécié » pour un non-admin', async () => {
+        ddbMock.on(UpdateCommand).resolves({ Attributes: { nom: 'panier', revision: 10 } });
+
+        await changerStatut(patch(9, 'services:read services:write'));
+
+        const input = ddbMock.commandCalls(UpdateCommand)[0].args[0].input;
+        expect(input.ConditionExpression).toBe('revision = :revisionLue AND statut <> :deprecie');
+        expect(input.ExpressionAttributeValues).toMatchObject({ ':deprecie': 'deprecie' });
+    });
+
+    it('ne l’ajoute pas pour un administrateur', async () => {
+        ddbMock.on(UpdateCommand).resolves({ Attributes: { nom: 'panier', revision: 10 } });
+
+        await changerStatut(patch(9, 'services:read services:write services:admin'));
+
+        const input = ddbMock.commandCalls(UpdateCommand)[0].args[0].input;
+        expect(input.ConditionExpression).toBe('revision = :revisionLue');
+        expect(input.ExpressionAttributeValues).not.toHaveProperty(':deprecie');
+    });
+
+    it('renvoie 403 quand un non-admin tente de réactiver', async () => {
+        ddbMock.on(UpdateCommand).rejects(echecCondition({ PK: 'SERVICE#panier', statut: 'deprecie', revision: 9 }));
+
+        const res = reponse(await changerStatut(patch(9, 'services:read services:write')));
+
+        expect(res.statusCode).toBe(403);
+    });
+
+    it('renvoie 409 (et non 403) si la révision a changé', async () => {
+        ddbMock.on(UpdateCommand).rejects(echecCondition({ PK: 'SERVICE#panier', statut: 'deprecie', revision: 10 }));
+
+        const res = reponse(await changerStatut(patch(9, 'services:read services:write')));
+
+        expect(res.statusCode).toBe(409);
     });
 });
